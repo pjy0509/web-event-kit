@@ -1,6 +1,6 @@
 {
   "name": "web-event-kit",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "TypeScript event listener unifier — one add/remove interface that behaves identically across modern browsers, legacy IE (attachEvent), Cordova, and iOS WebKit, with vendor-prefix resolution, once/passive/signal emulation, and pointer→touch synthesis.",
   "author": "Park Jungyoung <qkrwnss0509@gmail.com> (https://github.com/pjy0509)",
   "type": "module",

@@ -144,6 +144,12 @@ observes `event.type` equal to the type it asked for.
   repairs `event.currentTarget`, derives `event.target` from `srcElement`,
   shims `preventDefault` (`returnValue = false`) and `stopPropagation`
   (`cancelBubble = true`), and fills `KeyboardEvent.code` from `keyCode`.
+- **Legacy `MediaQueryList`**: where `matchMedia()` returns a list that is not an
+  `EventTarget` (Safari < 14, IE 10–11), `add(list, 'change', fn)` registers through
+  `addListener` and `remove` / the release function through `removeListener`. Those
+  engines call the listener with the list itself, so the kit hands your callback a
+  `MediaQueryListEvent`-shaped object instead — `type`, `matches`, `media`, `target`,
+  `currentTarget` — and `event.matches` reads the same everywhere.
 - **Touch on pointer-only engines**: `touch*` listeners that resolve to `pointer*` /
   `MSPointer*` receive events decorated with W3C-shaped `touches`, `targetTouches`, and
   `changedTouches` TouchLists synthesized from the active pointer set (identifier,

@@ -832,9 +832,9 @@ createCustomEvent&lt;T&gt;(type: string, init?: CustomEventInit&lt;T&gt;): Custo
             return null;
         });
 
-    load('https://unpkg.com/web-event-kit@0.0.3/dist/event-kit.umd.min.js')
+    load('https://unpkg.com/web-event-kit@0.0.4/dist/event-kit.umd.min.js')
         .catch(function () {
-            return load('https://cdn.jsdelivr.net/npm/web-event-kit@0.0.3/dist/event-kit.umd.min.js');
+            return load('https://cdn.jsdelivr.net/npm/web-event-kit@0.0.4/dist/event-kit.umd.min.js');
         })
         .then(boot)
         .catch(function (error) {

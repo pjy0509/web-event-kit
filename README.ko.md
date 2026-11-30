@@ -138,6 +138,11 @@ const release: ReleaseEventListener = EventKit.add(video, 'webkitbeginfullscreen
   복구하고, `srcElement`에서 `event.target`을 유도하며, `preventDefault`
   (`returnValue = false`)와 `stopPropagation`(`cancelBubble = true`)을 채우고,
   `keyCode`로부터 `KeyboardEvent.code`를 채웁니다.
+- **레거시 `MediaQueryList`**: `matchMedia()`가 `EventTarget`이 아닌 리스트를 돌려주는
+  환경(Safari < 14, IE 10–11)에서는 `add(list, 'change', fn)`이 `addListener`로 등록하고,
+  `remove`와 해제 함수는 `removeListener`로 떼어냅니다. 이 엔진들은 리스너에 리스트 자체를
+  넘기므로, 킷이 대신 `MediaQueryListEvent` 형태의 객체(`type`, `matches`, `media`, `target`,
+  `currentTarget`)를 콜백에 넘겨 어디서든 `event.matches`가 똑같이 읽힙니다.
 - **포인터 전용 엔진에서의 터치**: `pointer*` / `MSPointer*`로 해석된 `touch*` 리스너는
   활성 포인터 집합으로부터 합성된 W3C 형태의 `touches`, `targetTouches`,
   `changedTouches` TouchList가 붙은 이벤트를 받습니다 (identifier,

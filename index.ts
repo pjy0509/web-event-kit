@@ -4,6 +4,7 @@ import {resolveEventType} from './utils/resolve-event-type';
 import {NormalizedListenerOptions, normalizeListenerOptions, SUPPORTED_LISTENER_OPTIONS, SupportedListenerOptions, toNativeListenerOptions} from './utils/supported-listener-options';
 import {EventPatchLike as EventPatch, isPointerEventType, isTouchEventType, synthesizeTouchEvent} from './utils/touch-synthesis';
 import {KEY_CODE_MAP} from './utils/key-code-map';
+import {isLegacyMediaQueryList, LegacyMediaQueryListLike, toMediaQueryListEvent} from './utils/legacy-media-query';
 
 export {SupportedListenerOptions};
 
@@ -36,6 +37,7 @@ interface ListenerRecord extends IEWrapperRecord {
     signal: AbortSignal | undefined;
     onAbort: (() => void) | undefined;
     touch: boolean;
+    legacyMediaQuery: boolean;
     released: boolean;
 }
 
@@ -97,6 +99,10 @@ export interface EventKitInstance {
      * - On engines without `addEventListener`, `attachEvent` is used through a
      *   wrapper that repairs `currentTarget`, `target`, `preventDefault`,
      *   `stopPropagation`, and `KeyboardEvent.code`.
+     * - A `MediaQueryList` that predates `EventTarget` (Safari < 14, IE 10–11)
+     *   is listened to through `addListener` for `change`, and the callback
+     *   receives a `MediaQueryListEvent`-shaped object (`type`, `matches`,
+     *   `media`, `target`) instead of the bare list legacy engines pass.
      * - `touch*` listeners on pointer-only engines (IE10/11, old Edge) receive
      *   events decorated with synthesized `touches` / `targetTouches` /
      *   `changedTouches` TouchLists.
@@ -251,6 +257,7 @@ function fixKeyboardEvent(event: LegacyEvent): void {
 
 function createDispatcher(record: ListenerRecord): IEWrapper {
     return function (event: Event | undefined): void {
+        if (record.legacyMediaQuery) event = toMediaQueryListEvent(event, record.target as unknown as LegacyMediaQueryListLike);
         if (typeof event === 'undefined') event = GLOBAL.event; // IE: implicit global event object
         if (typeof event === 'undefined' || event === null) return;
         if (record.released) return;
@@ -290,6 +297,14 @@ function attachNativeListener(record: ListenerRecord): boolean {
         return true;
     }
 
+    // Safari < 14, IE 10–11: MediaQueryList is not an EventTarget and only offers the legacy listener API.
+    if (isLegacyMediaQueryList(target, record.resolvedType)) {
+        record.legacyMediaQuery = true;
+        target.addListener(record.wrapper);
+
+        return true;
+    }
+
     return false;
 }
 
@@ -298,6 +313,7 @@ function detachNativeListener(record: ListenerRecord): void {
 
     if (typeof target.removeEventListener === 'function') return target.removeEventListener(record.resolvedType, record.wrapper, toNativeListenerOptions(record));
     if (typeof (target as EventTargetLike).detachEvent === 'function') return (target as EventTargetLike).detachEvent!('on' + record.resolvedType, record.wrapper);
+    if (isLegacyMediaQueryList(target, record.resolvedType)) return target.removeListener(record.wrapper);
 }
 
 function releaseListenerRecord(record: ListenerRecord): void {
@@ -393,6 +409,7 @@ const EventKit: EventKitInstance = {
             signal: normalized.signal,
             onAbort: undefined,
             touch: isTouchEventType(type) && isPointerEventType(resolvedType),
+            legacyMediaQuery: false,
             released: false,
         };
 
@@ -429,6 +446,7 @@ const EventKit: EventKitInstance = {
 
         if (typeof target.removeEventListener === 'function') return target.removeEventListener(resolvedType, callback, toNativeListenerOptions(normalized));
         if (typeof (target as EventTargetLike).detachEvent === 'function' && typeof callback === 'function') return (target as EventTargetLike).detachEvent!('on' + resolvedType, callback as IEWrapper);
+        if (isLegacyMediaQueryList(target, resolvedType) && typeof callback === 'function') return target.removeListener(callback as IEWrapper);
     },
 };
 
