@@ -65,7 +65,7 @@ const jsBundles = formats.map((fmt) => {
 
 const dtsBundle = {
 	input,
-	plugins: [dts()],
+	plugins: [dts({compilerOptions: {removeComments: false}})],
 	output: {
 		file: path.resolve(dtsOutFile),
 		format: 'es',
