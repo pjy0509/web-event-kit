@@ -13,7 +13,8 @@ export interface SupportedListenerOptions {
 export interface NormalizedListenerOptions {
     capture: boolean;
     once: boolean;
-    passive: boolean;
+    // Undefined when the caller did not set it: the engine's default applies.
+    passive: boolean | undefined;
     signal: AbortSignal | undefined;
 }
 
@@ -22,7 +23,7 @@ const SUPPORTED: SupportedListenerOptions = {
     passive: false,
     capture: false,
     some: false,
-    all: false,
+    all: false
 };
 
 const NOOP: () => void = function (): void {
@@ -59,7 +60,7 @@ function resolveProbeTarget(): EventTarget | undefined {
                 SUPPORTED.once = true;
 
                 return false;
-            },
+            }
         });
 
         Object.defineProperty(options, 'passive', {
@@ -67,7 +68,7 @@ function resolveProbeTarget(): EventTarget | undefined {
                 SUPPORTED.passive = true;
 
                 return false;
-            },
+            }
         });
 
         Object.defineProperty(options, 'capture', {
@@ -75,7 +76,7 @@ function resolveProbeTarget(): EventTarget | undefined {
                 SUPPORTED.capture = true;
 
                 return false;
-            },
+            }
         });
 
         probe.addEventListener('test', NOOP, options);
@@ -90,29 +91,34 @@ function resolveProbeTarget(): EventTarget | undefined {
 export const SUPPORTED_LISTENER_OPTIONS: SupportedListenerOptions = SUPPORTED;
 
 export function normalizeListenerOptions(options?: boolean | AddEventListenerOptions): NormalizedListenerOptions {
-    if (typeof options === 'boolean') return {capture: options, once: false, passive: false, signal: undefined};
+    if (typeof options === 'boolean') return {capture: options, once: false, passive: undefined, signal: undefined};
 
     if (typeof options === 'object' && options !== null) {
         return {
             capture: options.capture === true,
             once: options.once === true,
-            passive: options.passive === true,
-            signal: options.signal,
+            passive: typeof options.passive === 'undefined' ? undefined : Boolean(options.passive),
+            signal: options.signal
         };
     }
 
     return {
         capture: Boolean(options),
         once: false,
-        passive: false,
+        passive: undefined,
         signal: undefined
     };
 }
 
 export function toNativeListenerOptions(normalized: NormalizedListenerOptions): boolean | AddEventListenerOptions {
-    if (SUPPORTED.passive) return {
+    // An unset `passive` is left out, so the engine's default passive value applies (DOM: touch and wheel on window, document, body).
+    if (SUPPORTED.passive && typeof normalized.passive === 'boolean') return {
         capture: normalized.capture,
         passive: normalized.passive
+    };
+
+    if (SUPPORTED.passive || SUPPORTED.capture) return {
+        capture: normalized.capture
     };
 
     if (SUPPORTED.capture) return {

@@ -9,6 +9,19 @@ const jsOutBase = 'dist/event-kit.'
 const dtsOutFile = 'dist/index.d.ts'
 const umdName = 'EventKit'
 
+// IE 9–11 in IE 8 document mode parse ES3: no reserved word as a property name, and
+// Object.defineProperty on DOM objects only.
+const generatedCode = {reservedNamesAsProps: false}
+const esModuleMarker = 'Object.defineProperty(exports, \'__esModule\', { value: true });'
+const es3Marker = {
+	name: 'es3-module-marker',
+	renderChunk(code) {
+		if (code.indexOf(esModuleMarker) < 0) return null
+		
+		return {code: code.replace(esModuleMarker, 'try { ' + esModuleMarker + ' } catch (e) { exports.__esModule = true; }'), map: null}
+	},
+}
+
 const formats = [
 	{format: 'es', extension: 'mjs', minExtension: 'min.mjs'},
 	{format: 'cjs', extension: 'cjs', minExtension: 'min.cjs', exports: 'named'},
@@ -23,6 +36,7 @@ const jsBundles = formats.map((fmt) => {
 			exports: fmt.exports,
 			name: umdName,
 			sourcemap: true,
+			generatedCode,
 		},
 	]
 	
@@ -33,7 +47,8 @@ const jsBundles = formats.map((fmt) => {
 			exports: fmt.exports,
 			name: umdName,
 			sourcemap: true,
-			plugins: [terser()],
+			generatedCode,
+			plugins: [terser({ie8: true})],
 		})
 	}
 	
@@ -42,6 +57,7 @@ const jsBundles = formats.map((fmt) => {
 		plugins: [
 			typescript({tsconfig: './tsconfig.json'}),
 			json(),
+			es3Marker,
 		],
 		output: outputs,
 	}

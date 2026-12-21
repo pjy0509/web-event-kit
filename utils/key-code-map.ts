@@ -99,5 +99,5 @@ export const KEY_CODE_MAP: Record<number, string> = {
     220: 'Backslash',
     221: 'BracketRight',
     222: 'Quote',
-    226: 'IntlBackslash',
+    226: 'IntlBackslash'
 };

@@ -2,7 +2,7 @@ import {getGlobal, GlobalLike} from "./utils/get-global";
 import packageJSON from "./package.json" with {type: 'json'};
 import {resolveEventType} from './utils/resolve-event-type';
 import {NormalizedListenerOptions, normalizeListenerOptions, SUPPORTED_LISTENER_OPTIONS, SupportedListenerOptions, toNativeListenerOptions} from './utils/supported-listener-options';
-import {EventPatchLike as EventPatch, isPointerEventType, isTouchEventType, synthesizeTouchEvent} from './utils/touch-synthesis';
+import {endTouchContact, EventPatchLike as EventPatch, isPointerEventType, isTouchEventType, synthesizeTouchEvent, touchEndTypes} from './utils/touch-synthesis';
 import {KEY_CODE_MAP} from './utils/key-code-map';
 import {isLegacyMediaQueryList, LegacyMediaQueryListLike, toMediaQueryListEvent} from './utils/legacy-media-query';
 
@@ -33,10 +33,12 @@ interface ListenerRecord extends IEWrapperRecord {
     resolvedType: string;
     capture: boolean;
     once: boolean;
-    passive: boolean;
+    passive: boolean | undefined;
     signal: AbortSignal | undefined;
     onAbort: (() => void) | undefined;
     touch: boolean;
+    // The kit's own pointer up/cancel watcher for the touch listeners of its target; never matched by `add` or `remove`.
+    endWatcher: boolean;
     legacyMediaQuery: boolean;
     released: boolean;
 }
@@ -93,21 +95,33 @@ export interface EventKitInstance {
      * The same code behaves identically on every engine:
      * - The type is resolved through {@link EventKitUtils.resolveType}, but the
      *   callback always observes `event.type === type` as requested.
-     * - `once` and `signal` are emulated in the kit, `passive` is emulated where
-     *   unsupported (`preventDefault` becomes a no-op that logs an error),
-     *   `capture` degrades to the boolean form on legacy engines.
-     * - On engines without `addEventListener`, `attachEvent` is used through a
-     *   wrapper that repairs `currentTarget`, `target`, `preventDefault`,
-     *   `stopPropagation`, and `KeyboardEvent.code`.
-     * - A `MediaQueryList` that predates `EventTarget` (Safari < 14, IE 10–11)
-     *   is listened to through `addListener` for `change`, and the callback
-     *   receives a `MediaQueryListEvent`-shaped object (`type`, `matches`,
-     *   `media`, `target`) instead of the bare list legacy engines pass.
-     * - `touch*` listeners on pointer-only engines (IE10/11, old Edge) receive
-     *   events decorated with synthesized `touches` / `targetTouches` /
-     *   `changedTouches` TouchLists.
+     * - `once` and `signal` are emulated in the kit, `passive: true` is emulated
+     *   where unsupported (`preventDefault` becomes a no-op), `capture` degrades
+     *   to the boolean form on legacy engines.
+     * - `passive` is sent to the engine only when set. Unset, the engine's default
+     *   applies: `touchstart` / `touchmove` listeners on `window`, `document` and
+     *   `body` are passive from Chrome 55, Edge 79, Firefox 61, Safari 11.1 and
+     *   iOS 11.3, `wheel` ones from Chrome 73, Edge 79, Firefox 84. Pass
+     *   `passive: false` there to stop scrolling with `preventDefault()`.
+     * - Every listener is attached through a wrapper, with `attachEvent` on
+     *   targets without `addEventListener`. The wrapper fills what the event
+     *   lacks (`currentTarget`, `target` from `srcElement`, `preventDefault`,
+     *   `stopPropagation`, `KeyboardEvent.code` from `keyCode` except on
+     *   `keypress`) and restores every change once the callback returns.
+     * - A `MediaQueryList` that is not an `EventTarget` (before Chrome 39,
+     *   Firefox 55, Safari 14, Edge 16; IE 10–11) is listened to through
+     *   `addListener` for `change`, and the callback receives a
+     *   `MediaQueryListEvent`-shaped object (`type`, `matches`, `media`,
+     *   `target`) instead of the bare list legacy engines pass.
+     * - On engines without touch events, `touch*` resolves to `pointer*` /
+     *   `MSPointer*` and the callback receives synthesized `touches` /
+     *   `targetTouches` / `changedTouches` lists, for mouse and pen pointers
+     *   too; a mouse or pen moving with no button down does not call it.
+     *   While a `touch*` listener is on the target, its pointer up and cancel
+     *   end the contact, so it leaves `touches` with no `touchend` listener.
      * - Duplicate registrations (same target, type, callback, capture) are
-     *   ignored per spec; the existing release function is returned.
+     *   ignored per spec, and the release function returned does nothing:
+     *   the first registration's release function or `remove` detaches it.
      *
      * The returned release function is idempotent and equivalent to calling
      * {@link EventKitInstance.remove} with the same arguments.
@@ -164,7 +178,7 @@ function findListenerRecord(target: EventTarget, type: string, callback: EventLi
     for (let i: number = 0; i < bucket.length; i++) {
         const record: ListenerRecord = bucket[i];
 
-        if (record.target === target && record.type === type && record.callback === callback && record.capture === capture) return record;
+        if (record.target === target && !record.endWatcher && record.type === type && record.callback === callback && record.capture === capture) return record;
     }
 
     return undefined;
@@ -182,15 +196,20 @@ function removeListenerRecord(record: ListenerRecord): void {
     }
 }
 
-function preventDefaultPolyfill(this: LegacyEvent): void {
-    this.returnValue = false;
+// Closures, not Function#bind: IE 9–11 in IE 8 document mode do not have it.
+function preventDefaultPolyfill(event: LegacyEvent): () => void {
+    return function (): void {
+        event.returnValue = false;
+    };
 }
 
-function stopPropagationPolyfill(this: LegacyEvent): void {
-    this.cancelBubble = true;
+function stopPropagationPolyfill(event: LegacyEvent): () => void {
+    return function (): void {
+        event.cancelBubble = true;
+    };
 }
 
-function passivePreventDefault(this: Event): void {
+function passivePreventDefault(): void {
     // Per spec, preventDefault() inside a passive listener does nothing.
 }
 
@@ -240,18 +259,20 @@ function defineEventProperty(event: Event, property: string, value: unknown): vo
     }
 }
 
-function fixLegacyEvent(event: LegacyEvent, target: EventTarget): void {
-    if (typeof event.currentTarget === 'undefined' || event.currentTarget === null) defineEventProperty(event, 'currentTarget', target);
-    if ((typeof event.target === 'undefined' || event.target === null) && typeof event.srcElement !== 'undefined') defineEventProperty(event, 'target', event.srcElement);
-    if (typeof event.preventDefault !== 'function') event.preventDefault = preventDefaultPolyfill.bind(event);
-    if (typeof event.stopPropagation !== 'function') event.stopPropagation = stopPropagationPolyfill.bind(event);
+function fixLegacyEvent(event: LegacyEvent, target: EventTarget, patches: EventPatch[]): void {
+    if (typeof event.currentTarget === 'undefined' || event.currentTarget === null) patchEventProperty(event, 'currentTarget', target, patches);
+    if ((typeof event.target === 'undefined' || event.target === null) && typeof event.srcElement !== 'undefined') patchEventProperty(event, 'target', event.srcElement, patches);
+    if (typeof event.preventDefault !== 'function') patchEventProperty(event, 'preventDefault', preventDefaultPolyfill(event), patches);
+    if (typeof event.stopPropagation !== 'function') patchEventProperty(event, 'stopPropagation', stopPropagationPolyfill(event), patches);
 }
 
-function fixKeyboardEvent(event: LegacyEvent): void {
+function fixKeyboardEvent(event: LegacyEvent, patches: EventPatch[]): void {
+    // A keypress keyCode is the character's code point, not the key (UI Events 7.3.2).
+    if (event.type === 'keypress') return;
     if (typeof event.keyCode === 'number' && typeof event.code === 'undefined') {
         const code: string | undefined = KEY_CODE_MAP[event.keyCode];
 
-        if (typeof code === 'string') defineEventProperty(event, 'code', code);
+        if (typeof code === 'string') patchEventProperty(event, 'code', code, patches);
     }
 }
 
@@ -262,22 +283,23 @@ function createDispatcher(record: ListenerRecord): IEWrapper {
         if (typeof event === 'undefined' || event === null) return;
         if (record.released) return;
 
-        fixLegacyEvent(event as LegacyEvent, record.target);
-
-        if (record.once) releaseListenerRecord(record);
-
+        const current: Event = event;
+        // Every change made for this listener is undone once it returns: the next listener gets the event as the engine sent it.
         const patches: EventPatch[] = [];
 
-        if (record.passive && !SUPPORTED_LISTENER_OPTIONS.passive) patchEventProperty(event, 'preventDefault', passivePreventDefault.bind(event), patches);
-        if (record.resolvedType !== record.type) patchEventProperty(event, 'type', record.type, patches);
-        if (record.touch) synthesizeTouchEvent(event, record.resolvedType, patches);
-
-        fixKeyboardEvent(event as LegacyEvent);
-
         try {
-            invokeCallback(record.callback, record.target, event);
+            fixLegacyEvent(current as LegacyEvent, record.target, patches);
+
+            // A hovering mouse or pen has no touch counterpart: the listener is not called, and a `once` listener stays attached.
+            if (record.touch && !synthesizeTouchEvent(current, record.resolvedType, patches)) return;
+            if (record.once) releaseListenerRecord(record);
+            if (record.passive === true && !SUPPORTED_LISTENER_OPTIONS.passive) patchEventProperty(current, 'preventDefault', passivePreventDefault, patches);
+            if (record.resolvedType !== record.type) patchEventProperty(current, 'type', record.type, patches);
+
+            fixKeyboardEvent(current as LegacyEvent, patches);
+            invokeCallback(record.callback, record.target, current);
         } finally {
-            restoreEventProperties(event, patches);
+            restoreEventProperties(current, patches);
         }
     };
 }
@@ -297,7 +319,7 @@ function attachNativeListener(record: ListenerRecord): boolean {
         return true;
     }
 
-    // Safari < 14, IE 10–11: MediaQueryList is not an EventTarget and only offers the legacy listener API.
+    // Before Chrome 39, Firefox 55, Safari 14 and Edge 16, and on IE 10–11, a MediaQueryList is not an EventTarget: only addListener.
     if (isLegacyMediaQueryList(target, record.resolvedType)) {
         record.legacyMediaQuery = true;
         target.addListener(record.wrapper);
@@ -336,6 +358,60 @@ function releaseListenerRecord(record: ListenerRecord): void {
     }
 
     record.onAbort = undefined;
+
+    if (record.touch) unwatchTouchEnds(record);
+}
+
+function findEndWatcher(bucket: ListenerRecord[], target: EventTarget, type: string): boolean {
+    for (let i: number = 0; i < bucket.length; i++) {
+        if (bucket[i].endWatcher && bucket[i].target === target && bucket[i].resolvedType === type) return true;
+    }
+
+    return false;
+}
+
+// While a touch listener is on the target, its pointer up and cancel end the contact, whatever touch types were added.
+function watchTouchEnds(record: ListenerRecord): void {
+    const types: string[] = touchEndTypes(record.resolvedType);
+    const bucket: ListenerRecord[] = record.bucket;
+
+    for (let i: number = 0; i < types.length; i++) {
+        if (findEndWatcher(bucket, record.target, types[i])) continue;
+
+        const watcher: ListenerRecord = {
+            bucket: bucket,
+            target: record.target,
+            type: types[i],
+            callback: endTouchContact,
+            wrapper: NOOP as IEWrapper,
+            resolvedType: types[i],
+            capture: false,
+            once: false,
+            passive: undefined,
+            signal: undefined,
+            onAbort: undefined,
+            touch: false,
+            endWatcher: true,
+            legacyMediaQuery: false,
+            released: false
+        };
+
+        watcher.wrapper = createDispatcher(watcher);
+
+        if (attachNativeListener(watcher)) bucket.push(watcher);
+    }
+}
+
+function unwatchTouchEnds(record: ListenerRecord): void {
+    const bucket: ListenerRecord[] = record.bucket;
+
+    for (let i: number = 0; i < bucket.length; i++) {
+        if (bucket[i].touch && bucket[i].target === record.target) return;
+    }
+
+    for (let i: number = bucket.length - 1; i >= 0; i--) {
+        if (bucket[i].endWatcher && bucket[i].target === record.target) releaseListenerRecord(bucket[i]);
+    }
 }
 
 function createEventPolyfill(type: string, init?: EventInit): Event {
@@ -364,24 +440,34 @@ function createCustomEventPolyfill<T>(type: string, init?: CustomEventInit<T>): 
     return event;
 }
 
+function copySupportedOptions(): SupportedListenerOptions {
+    return {
+        once: SUPPORTED_LISTENER_OPTIONS.once,
+        passive: SUPPORTED_LISTENER_OPTIONS.passive,
+        capture: SUPPORTED_LISTENER_OPTIONS.capture,
+        some: SUPPORTED_LISTENER_OPTIONS.some,
+        all: SUPPORTED_LISTENER_OPTIONS.all
+    };
+}
+
+const EVENT_KIT_UTILS: EventKitUtils = {
+    supportedOptions: copySupportedOptions(),
+    resolveType: resolveEventType,
+    createEvent: createEventPolyfill,
+    createCustomEvent: createCustomEventPolyfill
+};
+
+// A getter in an object literal is ES5 syntax, a parse error in IE 8 document mode. Where accessors
+// cannot be defined on a plain object (IE 8 mode), the copy made above stays.
+try {
+    Object.defineProperty(EVENT_KIT_UTILS, 'supportedOptions', {get: copySupportedOptions, enumerable: true, configurable: true});
+} catch (_: unknown) {
+}
+
 const EventKit: EventKitInstance = {
     version: packageJSON.version,
 
-    utils: {
-        get supportedOptions(): SupportedListenerOptions {
-            return {
-                once: SUPPORTED_LISTENER_OPTIONS.once,
-                passive: SUPPORTED_LISTENER_OPTIONS.passive,
-                capture: SUPPORTED_LISTENER_OPTIONS.capture,
-                some: SUPPORTED_LISTENER_OPTIONS.some,
-                all: SUPPORTED_LISTENER_OPTIONS.all,
-            };
-        },
-
-        resolveType: resolveEventType,
-        createEvent: createEventPolyfill,
-        createCustomEvent: createCustomEventPolyfill,
-    },
+    utils: EVENT_KIT_UTILS,
 
     add(target: EventTarget, type: string, callback: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions): ReleaseEventListener {
         if (typeof target === 'undefined' || target === null) return NOOP;
@@ -409,8 +495,9 @@ const EventKit: EventKitInstance = {
             signal: normalized.signal,
             onAbort: undefined,
             touch: isTouchEventType(type) && isPointerEventType(resolvedType),
+            endWatcher: false,
             legacyMediaQuery: false,
-            released: false,
+            released: false
         };
 
         record.wrapper = createDispatcher(record);
@@ -419,6 +506,7 @@ const EventKit: EventKitInstance = {
 
         bucket.push(record);
 
+        if (record.touch) watchTouchEnds(record);
         if (typeof record.signal !== 'undefined' && typeof record.signal.addEventListener === 'function') {
             record.onAbort = function (): void {
                 releaseListenerRecord(record);
@@ -447,7 +535,7 @@ const EventKit: EventKitInstance = {
         if (typeof target.removeEventListener === 'function') return target.removeEventListener(resolvedType, callback, toNativeListenerOptions(normalized));
         if (typeof (target as EventTargetLike).detachEvent === 'function' && typeof callback === 'function') return (target as EventTargetLike).detachEvent!('on' + resolvedType, callback as IEWrapper);
         if (isLegacyMediaQueryList(target, resolvedType) && typeof callback === 'function') return target.removeListener(callback as IEWrapper);
-    },
+    }
 };
 
 export default EventKit;

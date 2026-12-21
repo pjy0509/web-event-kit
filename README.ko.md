@@ -6,33 +6,34 @@
 
 # web-event-kit
 
-이벤트 리스닝을 `add` / `remove` 하나의 인터페이스로 통일하는 작은 TypeScript
-라이브러리. 같은 코드가 최신 브라우저, 레거시 IE(`attachEvent`), Cordova 웹뷰,
-iOS WebKit에서 동일하게 동작합니다. 벤더 프리픽스 해석, `once` / `passive` / `signal`
-에뮬레이션, 포인터 전용 엔진을 위한 pointer→touch 합성을 포함합니다.
+IE 9 이상의 모든 브라우저에서 같은 방식으로 이벤트 리스너를 등록하고 해제하는 TypeScript 라이브러리입니다.
+
+- `add`로 리스너를 등록하고 해제 함수를 반환합니다.
+- 엔진이 발생시키는 이벤트 이름으로 등록합니다. 벤더 프리픽스와 이전 이름(`mousewheel`, `MSPointerDown`, `webkitTransitionEnd`)을 포함합니다.
+- `once`, `passive`, `signal` 옵션을 지원하지 않는 엔진에서는 라이브러리가 직접 처리합니다.
+- 터치 이벤트가 없는 엔진에서는 포인터 이벤트로 `touch*` 리스너의 터치 목록을 생성합니다.
+- `addListener`만 있는 `MediaQueryList`에도 리스너를 등록합니다.
+- Cordova의 `document` 이벤트와 iOS `<video>` 전체 화면 이벤트는 이름을 바꾸지 않고 등록합니다.
 
 ```bash
 npm install web-event-kit
 ```
 
-번들은 자체 완결형이라 다른 스크립트가 필요 없습니다.
-
 ## API 한눈에 보기
 
-`EventKit`은 싱글톤입니다.
-
-| 멤버 | 시그니처 | 설명 |
-|---| --- | --- |
-| `EventKit.add(target, type, callback, options?)` | `() => void` | 리스너를 등록하고, 여러 번 호출해도 안전한 **해제 함수**를 반환 |
-| `EventKit.remove(target, type, callback, options?)` | `void` | 리스너를 해제 (target, type, callback, `capture`로 매칭) |
+| 멤버 | 타입 | 설명 |
+| --- | --- | --- |
 | `EventKit.version` | `string` | 설치된 패키지 버전 |
-| `EventKit.utils.resolveType(target, type)` | `string` | 현재 엔진이 실제로 발생시키는 이벤트 타입 |
-| `EventKit.utils.supportedOptions` | `SupportedListenerOptions` (getter) | 네이티브 `once` / `passive` / `capture` 지원 플래그 |
-| `EventKit.utils.createEvent(type, init?)` | `Event` | `document.createEvent` 폴백을 갖춘 `Event` 팩토리 (IE9–11) |
-| `EventKit.utils.createCustomEvent(type, init?)` | `CustomEvent<T>` | `initCustomEvent` 폴백을 갖춘 `CustomEvent` 팩토리 (IE9–11) |
+| `EventKit.add(target, type, callback, options?)` | `ReleaseEventListener` | 리스너 등록 후 해제 함수 반환 |
+| `EventKit.remove(target, type, callback, options?)` | `void` | target, type, callback, `capture`가 같은 리스너 해제 |
+| `EventKit.utils.resolveType(target, type)` | `string` | `type`에 대해 엔진이 발생시키는 이벤트 이름 |
+| `EventKit.utils.supportedOptions` | `SupportedListenerOptions` | `{once, passive, capture, some, all}`: 엔진이 지원하는 리스너 옵션 |
+| `EventKit.utils.createEvent(type, init?)` | `Event` | `Event` 생성(IE 9–11: `document.createEvent`) |
+| `EventKit.utils.createCustomEvent(type, init?)` | `CustomEvent<T>` | `CustomEvent` 생성(IE 9–11: `initCustomEvent`) |
 
-`options`는 `addEventListener`가 받는 것을 그대로 받습니다 — `boolean`(capture) 또는
-`capture`, `once`, `passive`, `signal`을 담은 `AddEventListenerOptions` 객체입니다.
+`options`에는 `addEventListener`와 같이 `boolean`(capture) 또는 `{capture, once, passive, signal}`을 지정합니다.
+
+`ReleaseEventListener`는 `() => void`입니다. 두 번째 호출부터는 아무 동작도 하지 않습니다.
 
 ---
 
@@ -41,44 +42,36 @@ npm install web-event-kit
 ```js
 import EventKit from 'web-event-kit'
 
-// 해제 함수 덕분에 정리가 대칭이 됩니다 — 콜백을 따로 들고 있을 필요가 없습니다
 const release = EventKit.add(window, 'resize', onResize, {passive: true})
-release()
+release()                                                   // onResize 해제
 
-// `once` 와 `signal` 은 어느 엔진에서나 동일하게 동작합니다 (항상 킷이 에뮬레이션)
 const controller = new AbortController()
 EventKit.add(document, 'visibilitychange', onVisibility, {signal: controller.signal})
-EventKit.add(button, 'click', onFirstClick, {once: true})
-controller.abort()
+EventKit.add(button, 'click', onFirstClick, {once: true})   // 첫 클릭 후 해제
+controller.abort()                                          // onVisibility 해제
 
-// removeEventListener 와 똑같이 대칭 해제도 됩니다
 EventKit.add(element, 'wheel', onWheel, true)
-EventKit.remove(element, 'wheel', onWheel, true)
+EventKit.remove(element, 'wheel', onWheel, true)            // add와 같은 인자
 ```
 
 ## CommonJS
-
-번들이 `exports: "named"`로 빌드되어 싱글톤은 `.default` 아래에 있습니다.
 
 ```js
 const { default: EventKit } = require('web-event-kit')
 
 const release = EventKit.add(document, 'deviceready', function () {
-  // Cordova 웹뷰에서 발생합니다 — 이 타입은 벤더 프리픽스로 바뀌지 않습니다
+  // Cordova 이벤트(이름 변경 없음)
 })
 ```
 
 ## UMD (브라우저 `<script>`)
-
-전역 `EventKit`은 네임스페이스 객체이고 싱글톤은 `EventKit.default`입니다.
 
 ```html
 <script src="https://unpkg.com/web-event-kit/dist/event-kit.umd.min.js"></script>
 <script>
     var kit = window.EventKit.default
 
-    // IE10/11 에서는 MSPointerDown/pointerdown 에 붙지만, 콜백은 여전히
-    // event.type === 'touchstart' 와 합성된 TouchList 를 받습니다.
+    // IE 10–11: MSPointerDown 또는 pointerdown에 등록, event.type은 'touchstart'
     var release = kit.add(document.body, 'touchstart', function (event) {
         console.log(event.type, event.touches.length, event.changedTouches[0].clientX)
     })
@@ -87,77 +80,122 @@ const release = EventKit.add(document, 'deviceready', function () {
 
 ## TypeScript
 
-인스턴스의 형태는 `EventKitInstance`, 해제 함수 타입은 `ReleaseEventListener`,
-지원 플래그의 형태는 `SupportedListenerOptions`로 export됩니다.
-
 ```ts
-import EventKit, { type EventKitInstance, type ReleaseEventListener } from 'web-event-kit'
+import EventKit, {type EventKitInstance, type ReleaseEventListener, type SupportedListenerOptions} from 'web-event-kit'
 
-const release: ReleaseEventListener = EventKit.add(video, 'webkitbeginfullscreen', onEnterFullscreen)
+const kit: EventKitInstance = EventKit
+const release: ReleaseEventListener = kit.add(video, 'webkitbeginfullscreen', onEnterFullscreen)
+const options: SupportedListenerOptions = kit.utils.supportedOptions
 ```
 
-## 타입이 해석되는 방식
+## 리스너
 
-`EventKit.utils.resolveType`(내부적으로 `add` / `remove`가 사용)은 다음 순서로 훑습니다.
+- 같은 target, type, callback, `capture`로 두 번 등록해도 `addEventListener`와 같이 리스너는 하나입니다. 두 번째 `add`는 아무 동작도 하지 않는 해제 함수를 반환합니다.
+- 다음 경우 `add`는 리스너를 등록하지 않습니다. 반환하는 해제 함수는 아무 동작도 하지 않습니다.
+  - `target`이 `null` 또는 `undefined`
+  - `type`이 빈 문자열
+  - `callback`이 함수도 객체도 아님
+  - `signal`이 이미 중단됨
+  - target에 `addEventListener`, `attachEvent`, (`'change'`의 경우) `addListener`가 모두 없음
+- `once`와 `signal`은 엔진의 지원 여부와 관계없이 모든 엔진에서 라이브러리가 직접 처리합니다.
+  - `once` 리스너는 콜백 실행 전에 해제됩니다.
+  - `signal`에는 `AbortSignal` 또는 `aborted`와 `addEventListener`가 있는 객체를 지정합니다.
+- `passive`는 지정한 경우에만 엔진에 전달합니다. 지정하지 않으면 브라우저 기본값이 적용되어 `window`, `document`, `body`의 `touchstart`, `touchmove`, `wheel` 리스너는 passive로 등록됩니다. 이 리스너에서 `preventDefault()`로 스크롤을 막으려면 `passive: false`를 지정합니다(터치: Chrome 55, Firefox 61, Safari 11.1부터, 휠: Chrome 73, Firefox 84부터).
+- `passive` 옵션을 지원하지 않는 엔진에서는 `passive: true`로 등록한 리스너의 `preventDefault()`가 아무 동작도 하지 않습니다.
+- `attachEvent`에는 캡처 단계가 없습니다. `attachEvent`로 등록한 캡처 리스너는 버블링 단계에서 실행됩니다.
+- 엔진에는 `callback` 대신 래퍼가 등록됩니다. `add`로 등록한 리스너는 `removeEventListener(type, callback)`로 해제되지 않습니다. `remove` 또는 해제 함수로 해제합니다.
+- `remove`는 `add`로 등록한 리스너 중 일치하는 리스너가 없으면 엔진의 메서드(`removeEventListener`, `detachEvent`, `removeListener`)를 해석된 이름으로 호출합니다. 라이브러리 없이 등록한 리스너도 해제됩니다.
 
-1. **Cordova** 라이프사이클·하드웨어 이벤트 (`document` 대상: `deviceready`, `pause`,
-   `resume`, `backbutton`, `menubutton`, `searchbutton`, `startcallbutton`,
-   `endcallbutton`, `volumedownbutton`, `volumeupbutton`, `activated`,
-   `cordovacallbackerror`) — `ondeviceready` 속성이 없어도 그대로 반환합니다.
-2. **iOS `<video>`** 전체화면 이벤트 — `webkitEnterFullscreen`을 노출하는 대상에서
-   `webkitbeginfullscreen`, `webkitendfullscreen`, `webkitpresentationmodechanged`를
-   그대로 반환합니다. 이것들도 `on` 속성이 없지만 유효합니다.
-3. **별칭 체인** — `wheel` → `mousewheel` → `DOMMouseScroll`,
-   `fullscreenchange` → `webkitfullscreenchange` → … → `MSFullscreenChange`,
-   `touchstart` → `pointerdown` → `MSPointerDown`,
-   `transitionend` → `webkitTransitionEnd` → `oTransitionEnd`,
-   `animationend` → `webkitAnimationEnd` 등 — `on*` 속성과
-   `style.transition` / `style.animation` / `requestFullscreen` 기능 검사로 판별합니다.
-4. **일반 벤더 프로빙** — `webkit`, `moz`, `ms`, `MS`, `o`, `O` 프리픽스.
-5. **통과** — 알 수 없는(커스텀) 이벤트 타입은 그대로 반환합니다. 해석은 절대 예외를
-   던지지 않습니다.
+## 이벤트 이름
 
-해석된 타입이 요청한 타입과 다르더라도, 콜백은 여전히 자기가 요청한 타입과 같은
-`event.type`을 봅니다.
+`add`, `remove`, `utils.resolveType`은 다음 순서로 등록할 이름을 정합니다.
 
----
+1. `document`의 Cordova 이벤트는 이름을 바꾸지 않습니다: `deviceready`, `pause`, `resume`, `backbutton`, `menubutton`, `searchbutton`, `startcallbutton`, `endcallbutton`, `volumedownbutton`, `volumeupbutton`, `activated`, `cordovacallbackerror`.
+2. `webkitEnterFullscreen`이 있는 요소(iOS `<video>`)의 `webkitbeginfullscreen`, `webkitendfullscreen`, `webkitpresentationmodechanged`는 이름을 바꾸지 않습니다.
+3. `type`과 아래 표의 이름 중 엔진이 지원하는 첫 번째 이름을 사용합니다.
+4. 지원하는 이름이 없으면 각 이름의 `webkit`, `moz`, `ms`, `MS`, `o`, `O` 프리픽스 형태를 찾습니다.
+5. 찾지 못하면 `type`을 변경 없이 사용합니다(사용자 정의 이벤트 포함).
+
+| `type` | 이후 시도하는 이름(순서대로) |
+| --- | --- |
+| `wheel` | `mousewheel`, `DOMMouseScroll` |
+| `fullscreenchange`, `fullscreenerror` | `webkit`, `moz`, `MS`, `ms` 형태(`webkitfullscreenchange`, `MSFullscreenChange`) |
+| `pointerdown`, `pointermove`, `pointerup`, `pointercancel`, `pointerover`, `pointerout`, `gotpointercapture`, `lostpointercapture` | `MS` 형태(`MSPointerDown`, `MSGotPointerCapture`) |
+| `pointerenter`, `pointerleave` | `MSPointerEnter`, `MSPointerLeave`, 이후 `mouseenter`, `mouseleave` |
+| `pointerlockchange`, `pointerlockerror` | `webkit`, `moz`, `ms` 형태 |
+| `touchstart`, `touchmove`, `touchend`, `touchcancel` | `pointerdown`, `pointermove`, `pointerup`, `pointercancel`, 이후 각 `MS` 형태 |
+| `transitionrun`, `transitionstart` | `webkitTransitionRun`, `webkitTransitionStart` |
+| `transitionend` | `webkitTransitionEnd`, `oTransitionEnd`, `otransitionend`, `MSTransitionEnd` |
+| `animationstart`, `animationiteration`, `animationend` | `webkit`, `o`, `MS` 형태(`webkitAnimationEnd`, `oanimationend`, `MSAnimationEnd`) |
+| `visibilitychange` | `webkit`, `moz`, `ms` 형태 |
+
+콜백이 받는 `event.type`은 `add`에 지정한 `type`입니다.
+
+## 콜백이 받는 이벤트
+
+콜백 실행 전에 이벤트에 없는 속성을 설정합니다. 콜백이 끝나면 모든 변경을 되돌립니다. 다른 리스너는 엔진이 발생시킨 원래 이벤트를 받습니다.
+
+| 속성 | 설정 조건 | 값 |
+| --- | --- | --- |
+| `type` | 다른 이름으로 등록한 경우 | `add`에 지정한 `type` |
+| `currentTarget` | 이벤트에 없음(`attachEvent`) | `add`에 지정한 target |
+| `target` | 이벤트에 없음 | `srcElement` |
+| `preventDefault()` | 이벤트에 없음 | `returnValue = false` 설정 |
+| `stopPropagation()` | 이벤트에 없음 | `cancelBubble = true` 설정 |
+| `preventDefault()` | `passive` 옵션을 지원하지 않는 엔진의 passive 리스너 | 동작 없음 |
+| `code` | `keyCode`가 있고 `code`가 없는 이벤트(`keypress` 제외) | 해당 키의 `KeyboardEvent.code` |
+| `touches`, `targetTouches`, `changedTouches` | 포인터 이벤트에 등록한 `touch*` 리스너 | 아래 참고 |
+
+`code`는 문자, 숫자, F1–F12, 보조·방향·편집·페이지 이동 키, 숫자 키패드, 문장 부호의 101개 키를 지원합니다. Shift, Control, Alt는 `ShiftLeft`, `ControlLeft`, `AltLeft`입니다. 목록에 없는 키에는 `code`를 설정하지 않습니다.
+
+## 포인터 이벤트 기반 터치
+
+target, `document`, 전역 객체에 `ontouchstart`가 없으면 `touch*` 리스너를 포인터 이벤트(`pointerdown`, `pointermove`, `pointerup`, `pointercancel`, IE 10은 `MSPointer` 형태)에 등록합니다.
+
+- 콜백은 포인터 이벤트를 받습니다. `type`은 터치 이벤트 이름이고, `touches`, `targetTouches`, `changedTouches`가 추가됩니다.
+- 손가락, 펜, 마우스는 `pointerType`으로 구분합니다.
+- 마우스와 펜 입력도 터치 이벤트로 전달합니다. 누르기는 `touchstart`, 끌기는 `touchmove`, 놓기는 `touchend`입니다.
+- 버튼을 누르지 않은 마우스나 펜의 이동에는 `touchmove` 리스너를 호출하지 않습니다.
+- `touches`는 진행 중인 접촉, `targetTouches`는 같은 target에서 시작한 접촉, `changedTouches`는 이번 이벤트의 접촉입니다. 각 목록은 `item(index)`가 있는 배열입니다.
+
+| 터치 필드 | 포인터 이벤트의 값 |
+| --- | --- |
+| `identifier` | `pointerId` |
+| `target` | 접촉의 첫 이벤트의 target |
+| `screenX`, `screenY`, `clientX`, `clientY`, `pageX`, `pageY` | 같은 필드(`pageX`, `pageY`가 없으면 `clientX`, `clientY`에 스크롤 위치를 더한 값) |
+| `radiusX`, `radiusY` | `width`, `height`의 절반 |
+| `rotationAngle` | `rotation` |
+| `force` | `pressure` |
+
+## 레거시 `MediaQueryList`
+
+`MediaQueryList`에 `addEventListener`가 없으면 `add(list, 'change', callback)`은 `addListener`로 등록합니다. `remove`와 해제 함수는 `removeListener`로 해제합니다.
+
+콜백은 `MediaQueryList` 객체 대신 `MediaQueryListEvent` 형태의 객체를 받습니다: `type`(`'change'`), `matches`, `media`, `target`, `currentTarget`.
+
+```js
+const list = window.matchMedia('(prefers-color-scheme: dark)')
+
+const release = EventKit.add(list, 'change', function (event) {
+  console.log(event.matches)
+})
+```
 
 ## 참고
 
-- **`once`와 `signal`은 네이티브로 지원되는 곳에서도 항상 킷이 에뮬레이션합니다.**
-  그래야 내부 레지스트리가 일관되게 유지되고, 중복 감지·해제 함수·`remove`가 모든
-  엔진에서 동일하게 동작합니다.
-- **`passive`는 지원되는 곳에서 네이티브로 전달**하고, 아닌 곳에서는 `preventDefault`를
-  아무 일도 하지 않는 함수로 바꿔 사양대로 동작하게 합니다.
-- **`capture`는 단계적으로 낮춥니다** — 옵션 객체 → `{capture}` → boolean 세 번째 인자
-  순으로, 엔진이 이해하는 형태를 씁니다. `attachEvent` 엔진은 버블링만 하므로 네이티브
-  IE 동작을 그대로 따릅니다.
-- **IE(`attachEvent`) 리스너는 래핑되고**, 래퍼는 타깃 자신에 `(type, callback, capture)`로
-  기록됩니다. 그래서 `remove`와 해제 함수가 실제로 붙인 그 래퍼를 정확히 떼어내고,
-  기록은 타깃보다 오래 살아남지 않고 함께 수거됩니다. 래퍼는 `event.currentTarget`을
-  복구하고, `srcElement`에서 `event.target`을 유도하며, `preventDefault`
-  (`returnValue = false`)와 `stopPropagation`(`cancelBubble = true`)을 채우고,
-  `keyCode`로부터 `KeyboardEvent.code`를 채웁니다.
-- **레거시 `MediaQueryList`**: `matchMedia()`가 `EventTarget`이 아닌 리스트를 돌려주는
-  환경(Safari < 14, IE 10–11)에서는 `add(list, 'change', fn)`이 `addListener`로 등록하고,
-  `remove`와 해제 함수는 `removeListener`로 떼어냅니다. 이 엔진들은 리스너에 리스트 자체를
-  넘기므로, 킷이 대신 `MediaQueryListEvent` 형태의 객체(`type`, `matches`, `media`, `target`,
-  `currentTarget`)를 콜백에 넘겨 어디서든 `event.matches`가 똑같이 읽힙니다.
-- **포인터 전용 엔진에서의 터치**: `pointer*` / `MSPointer*`로 해석된 `touch*` 리스너는
-  활성 포인터 집합으로부터 합성된 W3C 형태의 `touches`, `targetTouches`,
-  `changedTouches` TouchList가 붙은 이벤트를 받습니다 (identifier,
-  client/page/screen 좌표, 반경, 압력).
-- **장식은 그것을 요청한 리스너에만 적용됩니다.** 같은 `Event` 객체가 모든 리스너에
-  전달되므로, 킷은 콜백이 끝나면 `type`·`preventDefault`·합성된 TouchList를 원래대로
-  되돌립니다. `pointerdown` 리스너가 `touchstart` 리스너의 요청 결과를 보는 일은
-  없습니다.
-- **중복 등록**(같은 target, type, callback, `capture`)은 `addEventListener` 사양대로
-  무시되고, `add`는 아무 일도 하지 않는 해제 함수를 돌려줍니다 — 해제는 처음 등록한
-  쪽의 몫입니다.
-- 킷이 관리하는 레코드와 일치하는 것이 없으면 `remove`는 네이티브
-  `removeEventListener`로 넘어갑니다(타입 해석은 동일하게 적용). 그래서 킷 밖에서
-  붙인 리스너도 해제됩니다.
+- IE 9–11에서 `createEvent`는 `init`의 `bubbles`, `cancelable`을 사용하고, `createCustomEvent`는 `detail`도 사용합니다.
 
 ## 브라우저 지원
 
 **IE 9**까지 동작합니다.
+
+| 엔진에 없는 기능 | 엔진 | 동작 |
+| --- | --- | --- |
+| `passive` 옵션 | IE · Chrome 51, Firefox 49, Safari 10, Edge 16 미만 | passive 리스너의 `preventDefault()` 동작 없음 |
+| `KeyboardEvent.code` | IE · Chrome 48, Firefox 38, Safari 10.1, Edge 79 미만 | `keyCode`로 `code` 설정 |
+| `EventTarget`인 `MediaQueryList` | IE 10–11 · Chrome 39, Firefox 55, Safari 14, Edge 16 미만 | `addListener` 사용 |
+| `Event`, `CustomEvent` 생성자 | IE 9–11 | `document.createEvent` 사용 |
+| 터치 이벤트 | IE 10–11 · macOS Safari 13 이상 · 터치스크린이 없는 기기의 Chrome | `touch*` 리스너를 포인터 이벤트에 등록 |
+| 터치 이벤트와 포인터 이벤트 | IE 9 · macOS Safari 13 미만 | `touch*` 리스너 호출 없음 |
+
+버전은 MDN browser-compat-data 기준입니다.

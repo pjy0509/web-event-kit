@@ -1,5 +1,5 @@
 /**
- * The pre-EventTarget `MediaQueryList` listener API (Safari < 14, IE 10–11, old Android WebView).
+ * The pre-EventTarget `MediaQueryList` listener API (before Chrome 39, Firefox 55, Safari 14 and Edge 16; IE 10–11).
  */
 export interface LegacyMediaQueryListLike {
     matches?: boolean;
@@ -58,6 +58,6 @@ export function toMediaQueryListEvent(source: unknown, target: LegacyMediaQueryL
         timeStamp: new Date().getTime(),
         preventDefault: noop,
         stopPropagation: noop,
-        stopImmediatePropagation: noop,
+        stopImmediatePropagation: noop
     } as unknown as Event;
 }

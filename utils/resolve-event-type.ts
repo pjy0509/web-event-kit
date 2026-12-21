@@ -1,4 +1,5 @@
 import {getGlobal, GlobalLike} from "./get-global";
+import {contains} from "./contains";
 
 const GLOBAL: GlobalLike = getGlobal();
 
@@ -33,14 +34,14 @@ const TYPE_ALIAS_MAP: Record<string, string[]> = {
     'animationstart': ['animationstart', 'webkitAnimationStart', 'oanimationstart', 'MSAnimationStart'],
     'animationiteration': ['animationiteration', 'webkitAnimationIteration', 'oanimationiteration', 'MSAnimationIteration'],
     'animationend': ['animationend', 'webkitAnimationEnd', 'oanimationend', 'MSAnimationEnd'],
-    'visibilitychange': ['visibilitychange', 'webkitvisibilitychange', 'mozvisibilitychange', 'msvisibilitychange'],
+    'visibilitychange': ['visibilitychange', 'webkitvisibilitychange', 'mozvisibilitychange', 'msvisibilitychange']
 };
 const FULLSCREEN_REQUEST_MAP: Record<string, string[]> = {
     '': ['requestFullscreen'],
     'webkit': ['webkitRequestFullscreen', 'webkitRequestFullScreen'],
     'moz': ['mozRequestFullScreen', 'mozRequestFullscreen'],
     'ms': ['msRequestFullscreen'],
-    'MS': ['msRequestFullscreen'],
+    'MS': ['msRequestFullscreen']
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -122,8 +123,8 @@ function isEventTypeSupported(target: EventTarget, name: string): boolean {
 }
 
 export function resolveEventType(target: EventTarget, type: string): string {
-    if (target === (GLOBAL.document as unknown as EventTarget) && CORDOVA_DOCUMENT_EVENTS.indexOf(type) > -1) return type;
-    if (typeof asRecord(target)['webkitEnterFullscreen'] === 'function' && IOS_VIDEO_FULLSCREEN_EVENTS.indexOf(type) > -1) return type;
+    if (target === (GLOBAL.document as unknown as EventTarget) && contains(CORDOVA_DOCUMENT_EVENTS, type)) return type;
+    if (typeof asRecord(target)['webkitEnterFullscreen'] === 'function' && contains(IOS_VIDEO_FULLSCREEN_EVENTS, type)) return type;
 
     const candidates: string[] = typeof TYPE_ALIAS_MAP[type] !== 'undefined' ? TYPE_ALIAS_MAP[type] : [type];
 
